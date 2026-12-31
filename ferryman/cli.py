@@ -40,7 +40,7 @@ def _arguments():
 
 
 def _check_all(settings, apps, state_directory):
-    notify = notifier(settings.webhook_url_file)
+    notify = notifier(settings)
     for app in apps:
         with lock(state_directory):
             try:
@@ -110,7 +110,7 @@ def main():
         print(f"ferryman: no app named '{options.app}'", file=sys.stderr)
         return 2
     with lock(options.state):
-        deployer = Deployer(app, settings, options.state, notifier(settings.webhook_url_file))
+        deployer = Deployer(app, settings, options.state, notifier(settings))
         try:
             if options.command == "approve":
                 deployer.approve(options.tag)

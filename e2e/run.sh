@@ -55,7 +55,7 @@ backups() { find "$ROOT/backup" -name '*.sql.gz' | wc -l; }
 
 mkdir -p "$APP" "$ROOT"/{etc/apps.d,etc/docker,state,backup,keys,hook}
 printf 'demo-password' >"$ROOT/etc/db-password"
-docker run --rm httpd:2-alpine htpasswd -nbB demo demo | head -1 >"$ROOT/htpasswd"
+docker run --rm httpd:2-alpine htpasswd -nbB demo demo | sed -n 1p >"$ROOT/htpasswd"
 printf '{"auths":{"localhost:%s":{"auth":"%s"}}}' "$PORT" "$(printf demo:demo | base64)" >"$ROOT/etc/docker/config.json"
 export DOCKER_CONFIG=$ROOT/etc/docker
 if [ -d "$HOME/.docker/cli-plugins" ]; then ln -s "$HOME/.docker/cli-plugins" "$ROOT/etc/docker/cli-plugins"; fi

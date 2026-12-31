@@ -105,6 +105,14 @@ class Settings:
     interval_seconds: int = 60
     alert_after_seconds: int = 300
     webhook_url_file: str = ""
+    webhook_format: str = "json"
+    webhook_header_file: str = ""
+
+    def __post_init__(self):
+        if self.webhook_format not in ("json", "text"):
+            raise ConfigError("'webhook_format' must be \"json\" or \"text\"")
+        if self.webhook_header_file and not self.webhook_url_file:
+            raise ConfigError("'webhook_header_file' needs 'webhook_url_file'")
 
 
 def _build(cls, table, where):
