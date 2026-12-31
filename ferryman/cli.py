@@ -29,9 +29,13 @@ def _arguments():
         ("rollback", "return to the previous version"),
     ):
         commands.add_parser(name, help=text).add_argument("app")
-    approve = commands.add_parser("approve", help="allow a version with a changed DB schema")
-    approve.add_argument("app")
-    approve.add_argument("tag")
+    for name, text in (
+        ("approve", "allow a version with a changed DB schema"),
+        ("proceed", "deploy a version here without waiting for the other servers"),
+    ):
+        command = commands.add_parser(name, help=text)
+        command.add_argument("app")
+        command.add_argument("tag")
     return parser.parse_args()
 
 
@@ -70,6 +74,8 @@ def _status(apps, state_directory):
         print(f"{app.name}: {read_variable(app) or '(not deployed)'}")
         if state["held"]:
             print(f"  on hold: {state['held']}")
+        if (state["waiting"] or {}).get("reason"):
+            print(f"  waiting: {state['waiting']['new']} ({state['waiting']['reason']})")
         for tag, reason in state["blocked"].items():
             print(f"  blocked: {tag} ({reason})")
         if state["problem"]:
@@ -108,6 +114,8 @@ def main():
         try:
             if options.command == "approve":
                 deployer.approve(options.tag)
+            elif options.command == "proceed":
+                deployer.proceed(options.tag)
             elif options.command == "retry":
                 deployer.retry()
             elif not deployer.rollback():

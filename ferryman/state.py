@@ -12,6 +12,9 @@ _EMPTY = {
     "previous": "",
     "images": [],
     "problem": None,
+    "waiting": None,
+    "proceed": "",
+    "ahead": "",
 }
 
 

@@ -74,6 +74,8 @@ class H(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers['Content-Length']))
         open('/hook/log', 'ab').write(body + b'\n')
         self.send_response(200); self.end_headers()
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(open('/hook' + self.path, 'rb').read())
 http.server.HTTPServer(('127.0.0.1', $((PORT + 1))), H).serve_forever()" >/dev/null
 docker run --rm -v "$ROOT/keys:/keys" -w /keys -e COSIGN_PASSWORD= --entrypoint cosign "$FERRYMAN" generate-key-pair 2>/dev/null
 docker run --rm -v "$ROOT:/work" --entrypoint cp "$FERRYMAN" /work/keys/cosign.pub /work/etc/cosign.pub
@@ -167,9 +169,29 @@ json.dump(state, open('$ROOT/state/web.json', 'w')); open('$APP/.env', 'w').writ
 once
 expect "interrupted swap returns to the old version" "1.4.0 1" "$(running) $(grep -c ':1.4.0@' "$APP/.env")"
 
+other() { echo "{\"status\":\"$1\",\"version\":\"$2\"}" >"$ROOT/hook/ready"; }
+echo '{"status":"UP","version":"1.4.0"}' >"$ROOT/hook/own"
+ferryman retry web
+printf '[rollout]\nown = "http://127.0.0.1:%s/own"\nafter = ["http://127.0.0.1:%s/ready"]\nstable_seconds = 3\n' "$((PORT + 1))" "$((PORT + 1))" >>"$ROOT/etc/apps.d/web.toml"
+publish 1.6.0 0 c; sign 1.6.0 1.6.0
+other UP 1.4.0; once
+expect "waits for the server before it" "1.4.0 1" "$(running) $(ferryman status | grep -c 'waiting: .*:1.6.0@')"
+other DOWN 1.6.0; once
+expect "waits while the server before it is unhealthy" 1.4.0 "$(running)"
+other UP 1.6.0; once
+expect "waits until the server before it is stable" 1.4.0 "$(running)"
+sleep 4; once
+expect "follows a stable server without a second approval" 1.6.0 "$(running)"
+sed -i 's/^after/peers/' "$ROOT/etc/apps.d/web.toml"
+publish 1.7.0 0 c; sign 1.7.0 1.7.0
+other DOWN 1.6.0; once
+expect "stays up while another server is down" 1.6.0 "$(running)"
+ferryman proceed web 1.7.0; once
+expect "a person can skip the wait" 1.7.0 "$(running)"
+
 expect "neighbour in the same project is untouched" "$neighbour" "$(docker inspect "$ID-neighbour-1" --format '{{.Id}} {{.State.StartedAt}}')"
 expect "alerts reach the webhook" 1 "$(grep -c '긴급\|1.3.0' <(python3 -c "
 import json
 for line in open('$ROOT/hook/log'): print(json.loads(line)['text'])"))"
-expect "status names the running version" 1 "$(ferryman status | grep -c 'web: .*:1.4.0@')"
+expect "status names the running version" 1 "$(ferryman status | grep -c 'web: .*:1.7.0@')"
 echo "all end-to-end checks passed"

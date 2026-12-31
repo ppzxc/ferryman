@@ -2,7 +2,7 @@ import logging
 import re
 import time
 
-from ferryman import registry, tools, versions
+from ferryman import registry, rollout, tools, versions
 from ferryman.state import State, write_atomic
 
 log = logging.getLogger("ferryman")
@@ -64,6 +64,7 @@ class Deployer:
 
     def _check(self):
         current = self.current_tag()
+        self._compare_with_earlier_servers(current)
         tag = versions.newest(registry.tags(self.app.image))
         if not tag or tag in self.state["blocked"]:
             return
@@ -77,29 +78,98 @@ class Deployer:
         tools.verify_signature(app, tag, digest)
         new = f"{app.image}:{tag}@{digest}"
         old = read_variable(app)
-        if self.state["held"] == new and self.state["approved"] != new:
+        # The earlier servers held this version until its DB schema was approved.
+        follows = app.rollout and app.rollout.after and self.state["proceed"] != new
+        if follows and self._must_wait(new):
+            return
+        if not follows and self.state["held"] == new and self.state["approved"] != new:
             return
         tools.pull(new)
-        if self._schema_changed(old, new) and self.state["approved"] != new:
+        if not follows and self._schema_changed(old, new) and self.state["approved"] != new:
             self.state.update(held=new)
+            reason = "DB 구조가 바뀐 버전입니다" if old else "DB 구조를 비교할 이전 버전이 없습니다"
             self._tell(
-                f"{tag} 배포를 멈췄습니다. DB 구조가 바뀐 버전입니다. "
+                f"{tag} 배포를 멈췄습니다. {reason}. "
                 f"DB를 먼저 변경한 뒤 `ferryman approve {app.name} {tag}`를 실행하세요."
             )
             return
         self._require_usable_compose(old, new)
+        if self._must_wait(new):
+            return
         if app.backup:
             log.info("%s: backup %s", app.name, tools.back_up(app, tag))
+            # A backup can take long enough for another server to go down.
+            if self._must_wait(new, after_backup=True):
+                return
         if self._swap(old, new):
-            images = [image for image in self.state["images"] if image != new] + [new]
-            self.state.update(previous=old, held="", approved="", images=images)
-            self._tell(f"{tag} 배포를 마쳤습니다.")
-            self._remove_old_images()
+            self._accept(old, new)
+
+    def _accept(self, old, new):
+        images = [image for image in self.state["images"] if image != new] + [new]
+        self.state.update(previous=old, held="", approved="", images=images)
+        self.state.update(waiting=None, proceed="", pending=None)
+        self._tell(f"{versions.tag_of(self.app.image, new)} 배포를 마쳤습니다.")
+        self._remove_old_images()
+
+    def _must_wait(self, new, after_backup=False):
+        rule = self.app.rollout
+        if not rule or self.state["proceed"] == new:
+            return False
+        tag = versions.tag_of(self.app.image, new)
+        now = self.clock()
+        waiting = self.state["waiting"]
+        if not waiting or waiting["new"] != new:
+            waiting = {"new": new, "since": now, "sent": False, "good": None, "seen": now}
+        reason = rollout.obstacle(rule, tag)
+        # A gap between two looks, such as a restart of ferryman, is not proof of health.
+        gap = now - waiting["seen"] > max(180, 3 * self.settings.interval_seconds)
+        if reason or (gap and not after_backup):
+            waiting = waiting | {"good": None}
+        if not reason:
+            if waiting["good"] is None:
+                waiting = waiting | {"good": now}
+            if not rule.after or now - waiting["good"] >= rule.stable_seconds:
+                self.state.update(waiting=waiting | {"seen": now, "reason": ""})
+                return False
+            reason = f"앞 서버가 {rule.stable_seconds}초 동안 정상인지 지켜보고 있습니다"
+        if reason != waiting.get("reason"):
+            log.info("%s: %s waits: %s", self.app.name, tag, reason)
+        if not waiting["sent"] and now - waiting["since"] >= rule.alert_after_seconds:
+            self._tell(
+                f"{tag} 배포를 기다리고 있습니다. {reason}. 기다리지 않고 이 서버에 배포하려면 "
+                f"`ferryman proceed {self.app.name} {tag}`를 실행하세요."
+            )
+            waiting = waiting | {"sent": True}
+        self.state.update(waiting=waiting | {"seen": now, "reason": reason})
+        return True
+
+    def _compare_with_earlier_servers(self, current):
+        if not current or not self.app.rollout:
+            return
+        rule = self.app.rollout
+        answers = {url: rollout.version_at(rule, url) for url in rule.after}
+        older = [
+            (url, version)
+            for url, version in answers.items()
+            if version and versions.parse(version) < versions.parse(current)
+        ]
+        if older and self.state["ahead"] != current:
+            url, version = older[0]
+            self._tell(
+                f"앞 서버는 {version}인데 이 서버는 {current}입니다({url}). 앞 서버를 되돌렸다면 "
+                f"이 서버에서도 `ferryman rollback {self.app.name}`을 실행하세요."
+            )
+            self.state.update(ahead=current)
+        elif not older and self.state["ahead"] and all(answers.values()):
+            self.state.update(ahead="")
 
     def _schema_changed(self, old, new):
         path = self.app.schema_path
-        if not path or not old:
+        if not path:
             return False
+        if not old:
+            # Alone, this is a first installation. With other servers the shared DB is in use.
+            return bool(self.app.rollout)
         fingerprint = tools.directory_fingerprint
         return fingerprint(old, path) != fingerprint(new, path)
 
@@ -155,7 +225,16 @@ class Deployer:
     def recover(self):
         """Finishes a swap that a crash or reboot interrupted."""
         if self.state["pending"]:
-            tag = versions.tag_of(self.app.image, self.state["pending"]["new"])
+            old, new = self.state["pending"]["old"], self.state["pending"]["new"]
+            tag = versions.tag_of(self.app.image, new)
+            # Later servers may already follow a version that is healthy here.
+            rule = self.app.rollout
+            old_tag = versions.tag_of(self.app.image, old) if old else None
+            upgrade = not old_tag or versions.parse(tag) > versions.parse(old_tag)
+            started = rule and upgrade and read_variable(self.app) == new
+            if started and rollout.runs(rule, rule.own, tag):
+                self._accept(old, new)
+                return
             self._restore(f"{tag} 배포가 중간에 끊겼습니다")
 
     def approve(self, tag):
@@ -164,8 +243,14 @@ class Deployer:
             raise Refused(f"{tag} is not on hold")
         self.state.update(approved=held)
 
+    def proceed(self, tag):
+        waiting = self.state["waiting"]
+        if not waiting or versions.tag_of(self.app.image, waiting["new"]) != tag:
+            raise Refused(f"{tag} is not waiting for another server")
+        self.state.update(proceed=waiting["new"])
+
     def retry(self):
-        self.state.update(blocked={}, held="", approved="")
+        self.state.update(blocked={}, held="", approved="", waiting=None, proceed="")
 
     def rollback(self):
         old, new = read_variable(self.app), self.state["previous"]

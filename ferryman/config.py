@@ -46,6 +46,31 @@ class Backup:
 
 
 @dataclass(frozen=True)
+class Rollout:
+    own: str
+    after: list = field(default_factory=list)
+    peers: list = field(default_factory=list)
+    stable_seconds: int = 120
+    timeout_seconds: int = 3
+    version_field: str = "version"
+    status_field: str = "status"
+    healthy_status: str = "UP"
+    alert_after_seconds: int = 600
+
+    def __post_init__(self):
+        if not isinstance(self.after, list) or not isinstance(self.peers, list):
+            raise ConfigError("rollout: 'after' and 'peers' must be lists of addresses")
+        addresses = [self.own, *self.after, *self.peers]
+        if len(addresses) == 1:
+            raise ConfigError("rollout: name the other servers in 'after' or 'peers'")
+        if len(set(addresses)) != len(addresses):
+            raise ConfigError("rollout: an address is listed twice")
+        for address in addresses:
+            if not re.match(r"https?://[^/]", str(address)):
+                raise ConfigError(f"rollout: '{address}' is not an http address")
+
+
+@dataclass(frozen=True)
 class App:
     name: str
     image: str
@@ -55,6 +80,7 @@ class App:
     image_variable: str
     signature: Signature
     backup: Backup | None = None
+    rollout: Rollout | None = None
     schema_path: str = ""
     health_timeout_seconds: int = 180
     keep_images: int = 3
@@ -104,6 +130,8 @@ def load_app(path):
     table["signature"] = _build(Signature, table["signature"], path)
     if "backup" in table:
         table["backup"] = _build(Backup, table["backup"], path)
+    if "rollout" in table:
+        table["rollout"] = _build(Rollout, table["rollout"], path)
     return _build(App, {"name": path.stem, **table}, path)
 
 
