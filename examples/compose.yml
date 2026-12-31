@@ -1,0 +1,22 @@
+name: ferryman
+
+services:
+  ferryman:
+    image: ghcr.io/ppzxc/ferryman:${FERRYMAN_VERSION:?}
+    restart: unless-stopped
+    # DB 백업과 localhost 저장소 접속이 서버와 같은 네트워크에서 되도록 합니다.
+    network_mode: host
+    # 진행 중인 배포를 마치고 멈출 시간을 줍니다.
+    stop_grace_period: 10m
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /etc/ferryman:/etc/ferryman:ro
+      - /var/lib/ferryman:/var/lib/ferryman
+      - /var/backups/ferryman:/backup
+      # 앱의 compose.yml과 env_file은 서버와 똑같은 경로로 보여야 합니다.
+      - /opt/services:/opt/services
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "3"

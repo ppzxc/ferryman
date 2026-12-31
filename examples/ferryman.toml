@@ -1,0 +1,5 @@
+interval_seconds = 60
+# 배포 전 문제가 이 시간 동안 이어지면 알립니다.
+alert_after_seconds = 300
+# {"text": "..."} 형식을 받는 웹훅 주소가 든 파일입니다. 빼면 로그에만 남깁니다.
+webhook_url_file = "/etc/ferryman/secrets/webhook-url"
