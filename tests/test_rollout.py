@@ -288,6 +288,14 @@ class RolloutTest(unittest.TestCase):
                 self.assertEqual(self.first.version, wanted)
                 self.assertIsNone(deployer.state["pending"])
 
+    def test_an_interrupted_manual_rollback_is_not_taken_for_a_deployment(self):
+        old, new = reference("1.1.0"), reference("1.0.0")
+        with self.docker_of(self.first) as deployer:
+            deployer.state.update(pending={"old": old, "new": new})
+            deployer.recover()
+        self.assertEqual(self.first.version, "1.1.0")
+        self.assertEqual(read_variable(self.first.app), old)
+
     def test_a_long_backup_does_not_restart_the_wait(self):
         self.second.configure([self.first.url], [], backup=True)
         self.backup_seconds = 1000

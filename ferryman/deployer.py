@@ -229,7 +229,10 @@ class Deployer:
             tag = versions.tag_of(self.app.image, new)
             # Later servers may already follow a version that is healthy here.
             rule = self.app.rollout
-            if rule and read_variable(self.app) == new and rollout.runs(rule, rule.own, tag):
+            old_tag = versions.tag_of(self.app.image, old) if old else None
+            upgrade = not old_tag or versions.parse(tag) > versions.parse(old_tag)
+            started = rule and upgrade and read_variable(self.app) == new
+            if started and rollout.runs(rule, rule.own, tag):
                 self._accept(old, new)
                 return
             self._restore(f"{tag} 배포가 중간에 끊겼습니다")
